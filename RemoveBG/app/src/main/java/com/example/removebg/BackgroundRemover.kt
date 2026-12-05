@@ -1,0 +1,350 @@
+package com.example.removebg
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import android.graphics.Bitmap
+import java.io.File
+import java.nio.FloatBuffer
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Quita el fondo usando u2net.onnx 100% offline.
+ * El modelo debe estar en app/src/main/assets/u2net.onnx
+ *
+ * Post-procesado del borde (evita la línea/halo blanco):
+ *  1) contraste de la máscara (smoothstep)  -> borde más nítido
+ *  2) erosión de 1-4 px                      -> descarta píxeles que aún son fondo
+ *  3) suavizado leve                         -> sin dientes de sierra
+ *  4) limpieza de color (defringe)           -> los píxeles del borde toman el color
+ *                                               del sujeto cercano, no el del fondo
+ */
+class BackgroundRemover(context: Context) : AutoCloseable {
+
+    private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val session: OrtSession
+
+    init {
+        // Copiamos el modelo (~170 MB) a almacenamiento interno solo la primera vez,
+        // así ONNX Runtime lo carga desde disco sin meterlo entero en la memoria de Java.
+        val modelFile = File(context.filesDir, MODEL_NAME)
+        if (!modelFile.exists() || modelFile.length() == 0L) {
+            val tmp = File(context.filesDir, "$MODEL_NAME.tmp")
+            context.assets.open(MODEL_NAME).use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            tmp.renameTo(modelFile)
+        }
+        val options = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(4)
+        }
+        session = env.createSession(modelFile.absolutePath, options)
+    }
+
+    /** Devuelve una copia del bitmap con transparencia en el fondo. */
+    fun removeBackground(source: Bitmap): Bitmap {
+        val src = if (source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val w = src.width
+        val h = src.height
+
+        // 1) Preprocesado: 320x320, normalización igual que rembg
+        val small = downscale(src, SIZE)
+        val px = IntArray(SIZE * SIZE)
+        small.getPixels(px, 0, SIZE, 0, 0, SIZE, SIZE)
+        if (small !== src) small.recycle()
+
+        var maxV = 1f
+        for (p in px) {
+            val m = maxOf((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF).toFloat()
+            if (m > maxV) maxV = m
+        }
+
+        val plane = SIZE * SIZE
+        val data = FloatArray(3 * plane)
+        for (i in px.indices) {
+            val p = px[i]
+            val r = ((p shr 16) and 0xFF) / maxV
+            val g = ((p shr 8) and 0xFF) / maxV
+            val b = (p and 0xFF) / maxV
+            data[i] = (r - MEAN[0]) / STD[0]
+            data[plane + i] = (g - MEAN[1]) / STD[1]
+            data[2 * plane + i] = (b - MEAN[2]) / STD[2]
+        }
+
+        // 2) Inferencia
+        val inputName = session.inputNames.first()
+        val mask: Array<FloatArray> =
+            OnnxTensor.createTensor(
+                env, FloatBuffer.wrap(data), longArrayOf(1, 3, SIZE.toLong(), SIZE.toLong())
+            ).use { tensor ->
+                session.run(mapOf(inputName to tensor)).use { result ->
+                    @Suppress("UNCHECKED_CAST")
+                    val out = result[0].value as Array<Array<Array<FloatArray>>>
+                    out[0][0]
+                }
+            }
+
+        // 3) Normalizar máscara a 0..1 (min-max)
+        var minM = Float.MAX_VALUE
+        var maxM = -Float.MAX_VALUE
+        for (row in mask) for (v in row) {
+            if (v < minM) minM = v
+            if (v > maxM) maxM = v
+        }
+        val range = (maxM - minM).coerceAtLeast(1e-6f)
+        val maskSmall = FloatArray(plane)
+        for (y in 0 until SIZE) {
+            for (x in 0 until SIZE) {
+                maskSmall[y * SIZE + x] = (mask[y][x] - minM) / range
+            }
+        }
+
+        // 4) Escalar la máscara al tamaño original (bilinear) y refinar el borde
+        val alpha = upscaleMask(maskSmall, w, h)
+        refineAlpha(alpha, w, h)
+
+        // 5) Limpiar el color de los píxeles del borde y aplicar la máscara como alfa
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        defringe(pixels, alpha, w, h)
+        for (i in pixels.indices) {
+            val a = (alpha[i] * 255f + 0.5f).toInt().coerceIn(0, 255)
+            pixels[i] = (pixels[i] and 0x00FFFFFF) or (a shl 24)
+        }
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        return result
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Utilidades de imagen
+    // ---------------------------------------------------------------------------------
+
+    /** Reduce a target x target en varios pasos (mitades) para evitar aliasing. */
+    private fun downscale(src: Bitmap, target: Int): Bitmap {
+        var cur = src
+        while (cur.width / 2 >= target && cur.height / 2 >= target) {
+            val next = Bitmap.createScaledBitmap(cur, cur.width / 2, cur.height / 2, true)
+            if (cur !== src && cur !== next) cur.recycle()
+            cur = next
+        }
+        val out = Bitmap.createScaledBitmap(cur, target, target, true)
+        if (cur !== src && cur !== out) cur.recycle()
+        return out
+    }
+
+    /** Escalado bilinear de la máscara SIZE x SIZE a w x h. */
+    private fun upscaleMask(m: FloatArray, w: Int, h: Int): FloatArray {
+        val out = FloatArray(w * h)
+        val x0s = IntArray(w)
+        val x1s = IntArray(w)
+        val txs = FloatArray(w)
+        val sx = SIZE.toFloat() / w
+        for (x in 0 until w) {
+            val fx = ((x + 0.5f) * sx - 0.5f).coerceIn(0f, SIZE - 1f)
+            val x0 = fx.toInt()
+            x0s[x] = x0
+            x1s[x] = min(x0 + 1, SIZE - 1)
+            txs[x] = fx - x0
+        }
+        val sy = SIZE.toFloat() / h
+        for (y in 0 until h) {
+            val fy = ((y + 0.5f) * sy - 0.5f).coerceIn(0f, SIZE - 1f)
+            val y0 = fy.toInt()
+            val y1 = min(y0 + 1, SIZE - 1)
+            val ty = fy - y0
+            val r0 = y0 * SIZE
+            val r1 = y1 * SIZE
+            val row = y * w
+            for (x in 0 until w) {
+                val a = m[r0 + x0s[x]] * (1f - txs[x]) + m[r0 + x1s[x]] * txs[x]
+                val b = m[r1 + x0s[x]] * (1f - txs[x]) + m[r1 + x1s[x]] * txs[x]
+                out[row + x] = a * (1f - ty) + b * ty
+            }
+        }
+        return out
+    }
+
+    private fun smoothstep(lo: Float, hi: Float, v: Float): Float {
+        val t = ((v - lo) / (hi - lo)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Contraste + erosión + suavizado leve de la máscara (en sitio). */
+    private fun refineAlpha(a: FloatArray, w: Int, h: Int) {
+        val n = w * h
+        for (i in 0 until n) a[i] = smoothstep(ALPHA_LO, ALPHA_HI, a[i])
+
+        val r = (max(w, h) * ERODE_FRACTION).roundToInt().coerceIn(1, 4)
+        val tmp = FloatArray(n)
+        erode(a, tmp, w, h, r)
+
+        feather(a, tmp, w, h)
+    }
+
+    /**
+     * Quita un poco más de borde a un resultado ya procesado (botón "Quitar borde").
+     * Cada llamada recorta ~0.1 % del lado mayor (1-3 px) y vuelve a limpiar el color.
+     */
+    fun trimEdge(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        val n = w * h
+        val pixels = IntArray(n)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        val a = FloatArray(n)
+        for (i in 0 until n) a[i] = (pixels[i] ushr 24) / 255f
+
+        val r = (max(w, h) * TRIM_FRACTION).roundToInt().coerceIn(1, 3)
+        val tmp = FloatArray(n)
+        erode(a, tmp, w, h, r)
+        feather(a, tmp, w, h)
+        defringe(pixels, a, w, h)
+        for (i in 0 until n) {
+            val al = (a[i] * 255f + 0.5f).toInt().coerceIn(0, 255)
+            pixels[i] = (pixels[i] and 0x00FFFFFF) or (al shl 24)
+        }
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        return result
+    }
+
+    /** Suavizado: promedio 3x3 (normalizado por el número real de vecinos). */
+    private fun feather(a: FloatArray, tmp: FloatArray, w: Int, h: Int) {
+        val out = FloatArray(w * h)
+        boxSum(a, out, tmp, w, h, 1)
+        for (y in 0 until h) {
+            val cy = min(y + 1, h - 1) - max(y - 1, 0) + 1
+            val row = y * w
+            for (x in 0 until w) {
+                val cx = min(x + 1, w - 1) - max(x - 1, 0) + 1
+                a[row + x] = out[row + x] / (cx * cy)
+            }
+        }
+    }
+
+    /** Filtro de mínimo separable (erosión) de radio r. */
+    private fun erode(a: FloatArray, tmp: FloatArray, w: Int, h: Int, r: Int) {
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var m = a[row + x]
+                for (k in max(0, x - r)..min(w - 1, x + r)) {
+                    if (a[row + k] < m) m = a[row + k]
+                }
+                tmp[row + x] = m
+            }
+        }
+        for (y in 0 until h) {
+            val y0 = max(0, y - r)
+            val y1 = min(h - 1, y + r)
+            for (x in 0 until w) {
+                var m = tmp[y * w + x]
+                for (k in y0..y1) {
+                    val v = tmp[k * w + x]
+                    if (v < m) m = v
+                }
+                a[y * w + x] = m
+            }
+        }
+    }
+
+    /**
+     * Suma de ventana (2r+1)x(2r+1) con bordes recortados (sin dividir).
+     * src -> dst, usando tmp como buffer intermedio.
+     */
+    private fun boxSum(src: FloatArray, dst: FloatArray, tmp: FloatArray, w: Int, h: Int, r: Int) {
+        for (y in 0 until h) {
+            val row = y * w
+            var s = 0f
+            for (x in 0..min(r, w - 1)) s += src[row + x]
+            for (x in 0 until w) {
+                tmp[row + x] = s
+                val add = x + r + 1
+                if (add < w) s += src[row + add]
+                val sub = x - r
+                if (sub >= 0) s -= src[row + sub]
+            }
+        }
+        for (x in 0 until w) {
+            var s = 0f
+            for (y in 0..min(r, h - 1)) s += tmp[y * w + x]
+            for (y in 0 until h) {
+                dst[y * w + x] = s
+                val add = y + r + 1
+                if (add < h) s += tmp[add * w + x]
+                val sub = y - r
+                if (sub >= 0) s -= tmp[sub * w + x]
+            }
+        }
+    }
+
+    /**
+     * Los píxeles semitransparentes del borde conservan el color del fondo original
+     * (de ahí la línea blanca). Aquí los pintamos con el promedio del color de los
+     * píxeles seguros (alfa ~1) que tienen cerca.
+     */
+    private fun defringe(px: IntArray, a: FloatArray, w: Int, h: Int) {
+        val n = w * h
+        val rad = (max(w, h) * FRINGE_FRACTION).roundToInt().coerceIn(6, 16)
+
+        // "Núcleo" seguro: píxeles con alfa ~1 alejados del borde. Todo lo que quede entre
+        // el núcleo y el exterior (incluidos píxeles opacos pegados al borde) se recolorea.
+        val tw = FloatArray(n)
+        for (i in 0 until n) if (a[i] >= TRUST) tw[i] = 1f
+
+        val tmp = FloatArray(n)
+        erode(tw, tmp, w, h, (rad / 3).coerceAtLeast(2))
+        val bw = FloatArray(n)
+        boxSum(tw, bw, tmp, w, h, rad)
+
+        val v = FloatArray(n)
+        val bv = FloatArray(n)
+        for (shift in intArrayOf(16, 8, 0)) {
+            for (i in 0 until n) {
+                v[i] = if (tw[i] > 0f) ((px[i] shr shift) and 0xFF).toFloat() else 0f
+            }
+            boxSum(v, bv, tmp, w, h, rad)
+            val keep = (0xFF shl shift).inv()
+            for (i in 0 until n) {
+                val ai = a[i]
+                if (ai > 0f && tw[i] == 0f && bw[i] > 0.5f) {
+                    val c = (bv[i] / bw[i]).roundToInt().coerceIn(0, 255)
+                    px[i] = (px[i] and keep) or (c shl shift)
+                }
+            }
+        }
+    }
+
+    override fun close() {
+        session.close()
+    }
+
+    companion object {
+        private const val MODEL_NAME = "u2net.onnx"
+        private const val SIZE = 320
+        private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
+        private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+
+        // --- Ajustes del borde (puedes tocarlos) ---
+        /** Contraste de la máscara: valores < LO pasan a 0, > HI pasan a 1. */
+        private const val ALPHA_LO = 0.20f
+        private const val ALPHA_HI = 0.80f
+        /** Erosión como fracción del lado mayor (2048 px -> ~2 px). Sube si aún ves línea blanca. */
+        private const val ERODE_FRACTION = 0.0012f
+        /** Radio de búsqueda del color del sujeto para limpiar el borde. */
+        private const val FRINGE_FRACTION = 0.006f
+        /** Cuánto recorta cada pulsación de "Quitar borde" (fracción del lado mayor). */
+        private const val TRIM_FRACTION = 0.001f
+        /** Alfa a partir del cual un píxel se considera "seguro" (sujeto). */
+        private const val TRUST = 0.98f
+    }
+}

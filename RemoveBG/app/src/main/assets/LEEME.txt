@@ -1,0 +1,4 @@
+Coloca aquí el modelo u2net.onnx (~170 MB):
+https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx
+
+El nombre del archivo debe ser exactamente: u2net.onnx

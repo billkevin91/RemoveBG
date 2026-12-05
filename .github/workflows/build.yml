@@ -1,0 +1,41 @@
+name: Compilar APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar proyecto
+        run: |
+          # Si subiste RemoveBG.zip, lo descomprime; si subiste la carpeta, la usa tal cual
+          if [ -f RemoveBG.zip ]; then unzip -q -o RemoveBG.zip; fi
+          test -d RemoveBG
+
+      - name: Descargar el modelo u2net.onnx (~170 MB)
+        run: |
+          curl -L --fail -o RemoveBG/app/src/main/assets/u2net.onnx \
+            https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx
+          test "$(stat -c%s RemoveBG/app/src/main/assets/u2net.onnx)" -gt 100000000
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Compilar APK
+        working-directory: RemoveBG
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: RemoveBG/app/build/outputs/apk/debug/app-debug.apk

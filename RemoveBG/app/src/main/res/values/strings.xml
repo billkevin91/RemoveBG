@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Quitar Fondo</string>
+    <string name="btn_pick">Seleccionar imagen</string>
+    <string name="btn_clear">Borrar imagen</string>
+    <string name="btn_trim">Quitar borde</string>
+    <string name="status_trimming">Quitando borde…</string>
+    <string name="status_trimmed">Borde recortado. Pulsa otra vez si aún queda línea.</string>
+    <string name="btn_save">Guardar PNG</string>
+    <string name="preview_description">Vista previa de la imagen sin fondo</string>
+    <string name="status_idle">Elige una foto para quitarle el fondo</string>
+    <string name="status_processing">Procesando… (la primera vez tarda más)</string>
+    <string name="status_done">Listo. Puedes guardar el PNG.</string>
+    <string name="status_saving">Guardando…</string>
+    <string name="status_saved">Guardado en Imágenes/RemoveBG</string>
+    <string name="status_save_error">No se pudo guardar la imagen</string>
+    <string name="status_error">Error: %1$s</string>
+</resources>
