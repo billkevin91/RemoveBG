@@ -13,7 +13,6 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.view.View
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -27,16 +26,23 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var imagePreview: ImageView
+    private lateinit var imagePreview: BrushImageView
     private lateinit var progress: ProgressBar
     private lateinit var statusText: TextView
     private lateinit var btnPick: Button
     private lateinit var btnSave: Button
     private lateinit var btnClear: Button
     private lateinit var btnTrim: Button
+    private lateinit var btnBrush: Button
+    private lateinit var btnUndo: Button
 
     private var remover: BackgroundRemover? = null
     private var resultBitmap: Bitmap? = null
+
+    /** Versión anterior (un solo nivel) para el botón Deshacer. */
+    private var previousBitmap: Bitmap? = null
+    private var brushOn = false
+    private var busy = false
 
     private val pickMedia =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -54,6 +60,8 @@ class MainActivity : AppCompatActivity() {
         btnSave = findViewById(R.id.btnSave)
         btnClear = findViewById(R.id.btnClear)
         btnTrim = findViewById(R.id.btnTrim)
+        btnBrush = findViewById(R.id.btnBrush)
+        btnUndo = findViewById(R.id.btnUndo)
 
         // Fondo de cuadros para que se note la transparencia
         findViewById<View>(R.id.previewContainer).background = checkerboard()
@@ -64,31 +72,77 @@ class MainActivity : AppCompatActivity() {
         btnSave.setOnClickListener { saveResult() }
         btnClear.setOnClickListener { clearImage() }
         btnTrim.setOnClickListener { trimEdge() }
-        btnSave.isEnabled = false
-        btnClear.isEnabled = false
-        btnTrim.isEnabled = false
+        btnUndo.setOnClickListener { undo() }
+        btnBrush.setOnClickListener {
+            brushOn = !brushOn
+            setBusy(
+                false,
+                getString(if (brushOn) R.string.status_brush_hint else R.string.status_done)
+            )
+        }
+        imagePreview.onStroke = { xs, ys, radius -> eraseStroke(xs, ys, radius) }
+
+        setBusy(false, getString(R.string.status_idle))
     }
 
-    /** Recorta un poco más el contorno de la imagen ya procesada (se puede pulsar varias veces). */
-    private fun trimEdge() {
+    /**
+     * Aplica una edición a la imagen actual en segundo plano. Guarda la versión anterior
+     * para poder deshacer. Si la edición devuelve la misma imagen, no cambió nada.
+     */
+    private fun applyEdit(
+        busyMessage: Int,
+        doneMessage: Int,
+        nothingMessage: Int,
+        edit: (BackgroundRemover, Bitmap) -> Bitmap
+    ) {
         val current = resultBitmap ?: return
         val r = remover ?: return
-        setBusy(true, getString(R.string.status_trimming))
+        setBusy(true, getString(busyMessage))
         lifecycleScope.launch {
             try {
-                val result = withContext(Dispatchers.Default) { r.trimEdge(current) }
-                resultBitmap = result
-                imagePreview.setImageBitmap(result)
-                setBusy(false, getString(R.string.status_trimmed))
+                val result = withContext(Dispatchers.Default) { edit(r, current) }
+                if (result !== current) {
+                    previousBitmap = current
+                    resultBitmap = result
+                    imagePreview.setImageBitmap(result)
+                    setBusy(false, getString(doneMessage))
+                } else {
+                    setBusy(false, getString(nothingMessage))
+                }
             } catch (e: Throwable) {
                 setBusy(false, getString(R.string.status_error, e.message ?: e.javaClass.simpleName))
             }
         }
     }
 
+    /** Recorta un poco más el contorno de la imagen ya procesada (se puede pulsar varias veces). */
+    private fun trimEdge() {
+        applyEdit(R.string.status_trimming, R.string.status_trimmed, R.string.status_trimmed) { r, b ->
+            r.trimEdge(b)
+        }
+    }
+
+    /** Pincel inteligente: limpia el borde solo donde pasó el dedo. */
+    private fun eraseStroke(xs: FloatArray, ys: FloatArray, radius: Float) {
+        if (busy) return
+        applyEdit(R.string.status_erasing, R.string.status_erased, R.string.status_nothing) { r, b ->
+            r.smartErase(b, xs, ys, radius)
+        }
+    }
+
+    private fun undo() {
+        val prev = previousBitmap ?: return
+        resultBitmap = prev
+        previousBitmap = null
+        imagePreview.setImageBitmap(prev)
+        setBusy(false, getString(R.string.status_undone))
+    }
+
     /** Quita la imagen cargada y deja la app lista para elegir otra. */
     private fun clearImage() {
         resultBitmap = null
+        previousBitmap = null
+        brushOn = false
         imagePreview.setImageDrawable(null)
         setBusy(false, getString(R.string.status_idle))
     }
@@ -104,8 +158,8 @@ class MainActivity : AppCompatActivity() {
                     r.removeBackground(bitmap)
                 }
                 resultBitmap = result
+                previousBitmap = null
                 imagePreview.setImageBitmap(result)
-                btnSave.isEnabled = true
                 setBusy(false, getString(R.string.status_done))
             } catch (e: Throwable) {
                 setBusy(false, getString(R.string.status_error, e.message ?: e.javaClass.simpleName))
@@ -165,13 +219,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setBusy(busy: Boolean, message: String) {
-        progress.visibility = if (busy) View.VISIBLE else View.GONE
-        btnPick.isEnabled = !busy
+    private fun setBusy(isBusy: Boolean, message: String) {
+        busy = isBusy
         val hasImage = resultBitmap != null
-        btnSave.isEnabled = !busy && hasImage
-        btnClear.isEnabled = !busy && hasImage
-        btnTrim.isEnabled = !busy && hasImage
+        if (!hasImage) brushOn = false
+        progress.visibility = if (isBusy) View.VISIBLE else View.GONE
+        btnPick.isEnabled = !isBusy
+        btnSave.isEnabled = !isBusy && hasImage
+        btnClear.isEnabled = !isBusy && hasImage
+        btnTrim.isEnabled = !isBusy && hasImage
+        btnBrush.isEnabled = !isBusy && hasImage
+        btnUndo.isEnabled = !isBusy && previousBitmap != null
+        btnBrush.setText(if (brushOn) R.string.btn_brush_on else R.string.btn_brush)
+        imagePreview.brushEnabled = brushOn && !isBusy && hasImage
         statusText.text = message
     }
 

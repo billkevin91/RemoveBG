@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silueta de una persona con "cuadritos" de transparencia en la esquina -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- cabeza -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,38 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0" />
+    <!-- hombros -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M32,80 C32,64 42,55 54,55 C66,55 76,64 76,80 Z" />
+    <!-- cuadritos de transparencia -->
+    <path
+        android:fillColor="#99FFFFFF"
+        android:pathData="M71,26 h8 v8 h-8 z" />
+    <path
+        android:fillColor="#99FFFFFF"
+        android:pathData="M79,34 h8 v8 h-8 z" />
+</vector>

@@ -6,6 +6,14 @@
     <string name="btn_trim">Quitar borde</string>
     <string name="status_trimming">Quitando borde…</string>
     <string name="status_trimmed">Borde recortado. Pulsa otra vez si aún queda línea.</string>
+    <string name="btn_brush">Pincel</string>
+    <string name="btn_brush_on">Pincel ✓</string>
+    <string name="btn_undo">Deshacer</string>
+    <string name="status_brush_hint">Pincel activo: pasa el dedo sobre el borde que quieras limpiar</string>
+    <string name="status_erasing">Limpiando borde…</string>
+    <string name="status_erased">Listo. Pasa el dedo otra vez si queda más, o pulsa Deshacer.</string>
+    <string name="status_nothing">No encontré borde para quitar ahí</string>
+    <string name="status_undone">Cambio deshecho</string>
     <string name="btn_save">Guardar PNG</string>
     <string name="preview_description">Vista previa de la imagen sin fondo</string>
     <string name="status_idle">Elige una foto para quitarle el fondo</string>

@@ -324,6 +324,155 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         }
     }
 
+    /**
+     * Pincel inteligente. Dentro de la zona pintada (puntos xs/ys con ese radio, en píxeles del
+     * bitmap) quita el borde o tinte del fondo: avanza desde lo transparente hacia adentro y se
+     * detiene en cuanto el color se parece al del sujeto. Devuelve [source] si no quitó nada.
+     */
+    fun smartErase(source: Bitmap, xs: FloatArray, ys: FloatArray, radius: Float): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (xs.isEmpty()) return source
+        val depth = (max(w, h) * ERASE_DEPTH_FRACTION).roundToInt().coerceIn(12, 150)
+
+        // Zona de trabajo: caja de la pincelada más un margen
+        var minX = xs[0]
+        var maxX = xs[0]
+        var minY = ys[0]
+        var maxY = ys[0]
+        for (i in xs.indices) {
+            minX = min(minX, xs[i]); maxX = max(maxX, xs[i])
+            minY = min(minY, ys[i]); maxY = max(maxY, ys[i])
+        }
+        val margin = (radius + depth * 2 + 2).toInt()
+        val x0 = max(0, minX.toInt() - margin)
+        val y0 = max(0, minY.toInt() - margin)
+        val x1 = min(w, maxX.toInt() + margin + 1)
+        val y1 = min(h, maxY.toInt() + margin + 1)
+        val rw = x1 - x0
+        val rh = y1 - y0
+        if (rw <= 0 || rh <= 0) return source
+        val n = rw * rh
+
+        val px = IntArray(n)
+        source.getPixels(px, 0, rw, x0, y0, rw, rh)
+        val a = FloatArray(n)
+        for (i in 0 until n) a[i] = (px[i] ushr 24) / 255f
+
+        // Máscara de la pincelada (círculos a lo largo del trazo)
+        val stroke = BooleanArray(n)
+        val r2 = radius * radius
+        fun stamp(cx: Float, cy: Float) {
+            val lx = cx - x0
+            val ly = cy - y0
+            val ya = max(0, (ly - radius).toInt())
+            val yb = min(rh - 1, (ly + radius).toInt() + 1)
+            val xa = max(0, (lx - radius).toInt())
+            val xb = min(rw - 1, (lx + radius).toInt() + 1)
+            for (yy in ya..yb) {
+                val dy = yy - ly
+                for (xx in xa..xb) {
+                    val dx = xx - lx
+                    if (dx * dx + dy * dy <= r2) stroke[yy * rw + xx] = true
+                }
+            }
+        }
+        val step = max(1f, radius / 3f)
+        for (i in xs.indices) {
+            stamp(xs[i], ys[i])
+            if (i > 0) {
+                val dx = xs[i] - xs[i - 1]
+                val dy = ys[i] - ys[i - 1]
+                val k = (kotlin.math.sqrt(dx * dx + dy * dy) / step).toInt()
+                for (j in 1 until k) {
+                    val t = j.toFloat() / k
+                    stamp(xs[i - 1] + dx * t, ys[i - 1] + dy * t)
+                }
+            }
+        }
+
+        // Distancia (en píxeles) a lo transparente, hasta "depth". El orden de la cola
+        // ya va de menor a mayor distancia.
+        val dist = IntArray(n) { -1 }
+        val queue = IntArray(n)
+        var tail = 0
+        for (i in 0 until n) {
+            if (a[i] < 0.5f) {
+                dist[i] = 0
+                queue[tail++] = i
+            }
+        }
+        var head = 0
+        while (head < tail) {
+            val p = queue[head++]
+            val d = dist[p]
+            if (d >= depth) continue
+            val x = p % rw
+            val y = p / rw
+            if (x > 0 && dist[p - 1] < 0) { dist[p - 1] = d + 1; queue[tail++] = p - 1 }
+            if (x < rw - 1 && dist[p + 1] < 0) { dist[p + 1] = d + 1; queue[tail++] = p + 1 }
+            if (y > 0 && dist[p - rw] < 0) { dist[p - rw] = d + 1; queue[tail++] = p - rw }
+            if (y < rh - 1 && dist[p + rw] < 0) { dist[p + rw] = d + 1; queue[tail++] = p + rw }
+        }
+
+        // Color de referencia del sujeto: promedio del "núcleo" (lejos del borde) cercano
+        val tw = FloatArray(n)
+        for (i in 0 until n) if (dist[i] < 0 && a[i] >= TRUST) tw[i] = 1f
+        val tmp = FloatArray(n)
+        val bw = FloatArray(n)
+        val window = depth + depth / 2
+        boxSum(tw, bw, tmp, rw, rh, window)
+        val v = FloatArray(n)
+        val ref = Array(3) { FloatArray(n) }
+        for ((k, shift) in intArrayOf(16, 8, 0).withIndex()) {
+            for (i in 0 until n) {
+                v[i] = if (tw[i] > 0f) ((px[i] shr shift) and 0xFF).toFloat() else 0f
+            }
+            boxSum(v, ref[k], tmp, rw, rh, window)
+        }
+
+        // Quitar de afuera hacia adentro dentro de la pincelada
+        val removed = BooleanArray(n)
+        var any = false
+        val tol2 = ERASE_TOLERANCE * ERASE_TOLERANCE
+        for (qi in 0 until tail) {
+            val p = queue[qi]
+            if (dist[p] == 0 || !stroke[p] || bw[p] <= 0.5f) continue
+            val x = p % rw
+            val y = p / rw
+            val touches =
+                (x > 0 && (dist[p - 1] == 0 || removed[p - 1])) ||
+                    (x < rw - 1 && (dist[p + 1] == 0 || removed[p + 1])) ||
+                    (y > 0 && (dist[p - rw] == 0 || removed[p - rw])) ||
+                    (y < rh - 1 && (dist[p + rw] == 0 || removed[p + rw]))
+            if (!touches) continue
+            val c = px[p]
+            val dr = ((c shr 16) and 0xFF) - ref[0][p] / bw[p]
+            val dg = ((c shr 8) and 0xFF) - ref[1][p] / bw[p]
+            val db = (c and 0xFF) - ref[2][p] / bw[p]
+            if (dr * dr + dg * dg + db * db > tol2) {
+                removed[p] = true
+                any = true
+            }
+        }
+        if (!any) return source
+
+        for (i in 0 until n) if (removed[i]) a[i] = 0f
+        // Bordes suaves solo dentro de la pincelada
+        val af = a.copyOf()
+        feather(af, tmp, rw, rh)
+        for (i in 0 until n) if (stroke[i]) a[i] = af[i]
+        defringe(px, a, rw, rh)
+
+        for (i in 0 until n) {
+            val al = (a[i] * 255f + 0.5f).toInt().coerceIn(0, 255)
+            px[i] = (px[i] and 0x00FFFFFF) or (al shl 24)
+        }
+        val result = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
+        result.setPixels(px, 0, rw, x0, y0, rw, rh)
+        return result
+    }
+
     override fun close() {
         session.close()
     }
@@ -344,6 +493,10 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         private const val FRINGE_FRACTION = 0.006f
         /** Cuánto recorta cada pulsación de "Quitar borde" (fracción del lado mayor). */
         private const val TRIM_FRACTION = 0.001f
+        /** Pincel inteligente: hasta qué profundidad desde el borde puede quitar (fracción del lado mayor). */
+        private const val ERASE_DEPTH_FRACTION = 0.05f
+        /** Pincel inteligente: cuánto debe diferir un color del sujeto para considerarse borde (0-441). */
+        private const val ERASE_TOLERANCE = 60f
         /** Alfa a partir del cual un píxel se considera "seguro" (sujeto). */
         private const val TRUST = 0.98f
     }
