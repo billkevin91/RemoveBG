@@ -39,6 +39,9 @@ class MainActivity : AppCompatActivity() {
     private var remover: BackgroundRemover? = null
     private var resultBitmap: Bitmap? = null
 
+    /** Foto original (con su fondo): el pincel la usa para saber qué color tenía el fondo. */
+    private var originalBitmap: Bitmap? = null
+
     /** Versión anterior (un solo nivel) para el botón Deshacer. */
     private var previousBitmap: Bitmap? = null
     private var brushOn = false
@@ -125,8 +128,9 @@ class MainActivity : AppCompatActivity() {
     /** Pincel inteligente: limpia el borde solo donde pasó el dedo. */
     private fun eraseStroke(xs: FloatArray, ys: FloatArray, radius: Float) {
         if (busy) return
+        val original = originalBitmap ?: return
         applyEdit(R.string.status_erasing, R.string.status_erased, R.string.status_nothing) { r, b ->
-            r.smartErase(b, xs, ys, radius)
+            r.smartErase(b, original, xs, ys, radius)
         }
     }
 
@@ -141,6 +145,7 @@ class MainActivity : AppCompatActivity() {
     /** Quita la imagen cargada y deja la app lista para elegir otra. */
     private fun clearImage() {
         resultBitmap = null
+        originalBitmap = null
         previousBitmap = null
         brushOn = false
         imagePreview.setImageDrawable(null)
@@ -151,12 +156,13 @@ class MainActivity : AppCompatActivity() {
         setBusy(true, getString(R.string.status_processing))
         lifecycleScope.launch {
             try {
-                val result = withContext(Dispatchers.Default) {
+                val (original, result) = withContext(Dispatchers.Default) {
                     val bitmap = loadBitmap(uri)
                     // La primera vez copia el modelo a almacenamiento interno (tarda unos segundos)
                     val r = remover ?: BackgroundRemover(applicationContext).also { remover = it }
-                    r.removeBackground(bitmap)
+                    bitmap to r.removeBackground(bitmap)
                 }
+                originalBitmap = original
                 resultBitmap = result
                 previousBitmap = null
                 imagePreview.setImageBitmap(result)

@@ -39,16 +39,44 @@ class BrushImageView @JvmOverloads constructor(
         strokeWidth = brushRadiusPx * 2
     }
 
+    // Círculo que muestra dónde está el pincel (se ve mientras el dedo toca la pantalla)
+    private var touching = false
+    private var touchX = 0f
+    private var touchY = 0f
+    private val density = resources.displayMetrics.density
+    private val ringFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x33FFFFFF
+        style = Paint.Style.FILL
+    }
+    private val ringDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF000000.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 4f * density
+    }
+    private val ringLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (px.isNotEmpty()) canvas.drawPath(path, paint)
+        if (touching) {
+            canvas.drawCircle(touchX, touchY, brushRadiusPx, ringFill)
+            canvas.drawCircle(touchX, touchY, brushRadiusPx, ringDark)
+            canvas.drawCircle(touchX, touchY, brushRadiusPx, ringLight)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!brushEnabled || drawable == null) return super.onTouchEvent(event)
+        touchX = event.x
+        touchY = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 clearStroke()
+                touching = true
                 path.moveTo(event.x, event.y)
                 add(event.x, event.y)
             }
@@ -59,10 +87,14 @@ class BrushImageView @JvmOverloads constructor(
                 addLine(event.x, event.y)
             }
             MotionEvent.ACTION_UP -> {
+                touching = false
                 addLine(event.x, event.y)
                 finishStroke()
             }
-            MotionEvent.ACTION_CANCEL -> clearStroke()
+            MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                clearStroke()
+            }
         }
         invalidate()
         return true

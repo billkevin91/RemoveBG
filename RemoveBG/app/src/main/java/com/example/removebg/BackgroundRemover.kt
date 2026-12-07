@@ -329,10 +329,16 @@ class BackgroundRemover(context: Context) : AutoCloseable {
      * bitmap) quita el borde o tinte del fondo: avanza desde lo transparente hacia adentro y se
      * detiene en cuanto el color se parece al del sujeto. Devuelve [source] si no quitó nada.
      */
-    fun smartErase(source: Bitmap, xs: FloatArray, ys: FloatArray, radius: Float): Bitmap {
+    fun smartErase(
+        source: Bitmap,
+        original: Bitmap,
+        xs: FloatArray,
+        ys: FloatArray,
+        radius: Float
+    ): Bitmap {
         val w = source.width
         val h = source.height
-        if (xs.isEmpty()) return source
+        if (xs.isEmpty() || original.width != w || original.height != h) return source
         val depth = (max(w, h) * ERASE_DEPTH_FRACTION).roundToInt().coerceIn(12, 150)
 
         // Zona de trabajo: caja de la pincelada más un margen
@@ -356,6 +362,9 @@ class BackgroundRemover(context: Context) : AutoCloseable {
 
         val px = IntArray(n)
         source.getPixels(px, 0, rw, x0, y0, rw, rh)
+        // Colores ORIGINALES de la foto (el resultado ya perdió el color de lo transparente)
+        val op = IntArray(n)
+        original.getPixels(op, 0, rw, x0, y0, rw, rh)
         val a = FloatArray(n)
         for (i in 0 until n) a[i] = (px[i] ushr 24) / 255f
 
@@ -415,29 +424,44 @@ class BackgroundRemover(context: Context) : AutoCloseable {
             if (y < rh - 1 && dist[p + rw] < 0) { dist[p + rw] = d + 1; queue[tail++] = p + rw }
         }
 
-        // Color de referencia del sujeto: promedio del "núcleo" (lejos del borde) cercano
+        // Referencias locales de color:
+        //  - sujeto: promedio de los colores del sujeto lejos del borde
+        //  - fondo: promedio de los colores ORIGINALES de lo que ya es transparente
         val tw = FloatArray(n)
-        for (i in 0 until n) if (dist[i] < 0 && a[i] >= TRUST) tw[i] = 1f
+        val tb = FloatArray(n)
+        for (i in 0 until n) {
+            if (dist[i] < 0 && a[i] >= TRUST) tw[i] = 1f
+            if (dist[i] == 0) tb[i] = 1f
+        }
         val tmp = FloatArray(n)
-        val bw = FloatArray(n)
+        val coreW = FloatArray(n)
+        val bgW = FloatArray(n)
         val window = depth + depth / 2
-        boxSum(tw, bw, tmp, rw, rh, window)
+        boxSum(tw, coreW, tmp, rw, rh, window)
+        boxSum(tb, bgW, tmp, rw, rh, window)
         val v = FloatArray(n)
-        val ref = Array(3) { FloatArray(n) }
+        val coreRef = Array(3) { FloatArray(n) }
+        val bgRef = Array(3) { FloatArray(n) }
         for ((k, shift) in intArrayOf(16, 8, 0).withIndex()) {
             for (i in 0 until n) {
-                v[i] = if (tw[i] > 0f) ((px[i] shr shift) and 0xFF).toFloat() else 0f
+                v[i] = if (tw[i] > 0f) ((op[i] shr shift) and 0xFF).toFloat() else 0f
             }
-            boxSum(v, ref[k], tmp, rw, rh, window)
+            boxSum(v, coreRef[k], tmp, rw, rh, window)
+            for (i in 0 until n) {
+                v[i] = if (tb[i] > 0f) ((op[i] shr shift) and 0xFF).toFloat() else 0f
+            }
+            boxSum(v, bgRef[k], tmp, rw, rh, window)
         }
 
-        // Quitar de afuera hacia adentro dentro de la pincelada
+        // Quitar de afuera hacia adentro dentro de la pincelada. Un píxel del borde es una
+        // mezcla de sujeto y fondo: t = cuánto de esa mezcla es fondo (0 = sujeto, 1 = fondo).
         val removed = BooleanArray(n)
         var any = false
-        val tol2 = ERASE_TOLERANCE * ERASE_TOLERANCE
+        val perp2Max = ERASE_PERP * ERASE_PERP
+        val minContrast2 = ERASE_MIN_CONTRAST * ERASE_MIN_CONTRAST
         for (qi in 0 until tail) {
             val p = queue[qi]
-            if (dist[p] == 0 || !stroke[p] || bw[p] <= 0.5f) continue
+            if (dist[p] == 0 || !stroke[p] || coreW[p] <= 0.5f || bgW[p] <= 0.5f) continue
             val x = p % rw
             val y = p / rw
             val touches =
@@ -446,11 +470,23 @@ class BackgroundRemover(context: Context) : AutoCloseable {
                     (y > 0 && (dist[p - rw] == 0 || removed[p - rw])) ||
                     (y < rh - 1 && (dist[p + rw] == 0 || removed[p + rw]))
             if (!touches) continue
-            val c = px[p]
-            val dr = ((c shr 16) and 0xFF) - ref[0][p] / bw[p]
-            val dg = ((c shr 8) and 0xFF) - ref[1][p] / bw[p]
-            val db = (c and 0xFF) - ref[2][p] / bw[p]
-            if (dr * dr + dg * dg + db * db > tol2) {
+
+            val cr = coreRef[0][p] / coreW[p]
+            val cg = coreRef[1][p] / coreW[p]
+            val cb = coreRef[2][p] / coreW[p]
+            val dr = bgRef[0][p] / bgW[p] - cr
+            val dg = bgRef[1][p] / bgW[p] - cg
+            val db = bgRef[2][p] / bgW[p] - cb
+            val len2 = dr * dr + dg * dg + db * db
+            if (len2 < minContrast2) continue // fondo y sujeto muy parecidos: no se puede distinguir
+
+            val c = op[p]
+            val pr = ((c shr 16) and 0xFF) - cr
+            val pg = ((c shr 8) and 0xFF) - cg
+            val pb = (c and 0xFF) - cb
+            val t = (pr * dr + pg * dg + pb * db) / len2
+            val perp2 = pr * pr + pg * pg + pb * pb - t * t * len2
+            if (t >= ERASE_MIX_MIN && perp2 <= perp2Max) {
                 removed[p] = true
                 any = true
             }
@@ -495,8 +531,12 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         private const val TRIM_FRACTION = 0.001f
         /** Pincel inteligente: hasta qué profundidad desde el borde puede quitar (fracción del lado mayor). */
         private const val ERASE_DEPTH_FRACTION = 0.05f
-        /** Pincel inteligente: cuánto debe diferir un color del sujeto para considerarse borde (0-441). */
-        private const val ERASE_TOLERANCE = 60f
+        /** Pincel inteligente: desde qué proporción de fondo en la mezcla se quita (0 = sujeto, 1 = fondo). Más bajo quita más. */
+        private const val ERASE_MIX_MIN = 0.30f
+        /** Pincel inteligente: qué tan lejos de la mezcla sujeto-fondo puede estar un color para quitarse. */
+        private const val ERASE_PERP = 70f
+        /** Pincel inteligente: si sujeto y fondo difieren menos que esto, no se toca nada. */
+        private const val ERASE_MIN_CONTRAST = 35f
         /** Alfa a partir del cual un píxel se considera "seguro" (sujeto). */
         private const val TRUST = 0.98f
     }
