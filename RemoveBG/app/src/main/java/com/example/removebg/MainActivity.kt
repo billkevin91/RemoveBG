@@ -1,6 +1,7 @@
 package com.example.removebg
 
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
@@ -20,7 +21,9 @@ import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,7 +34,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var statusText: TextView
     private lateinit var btnPick: Button
+    private lateinit var btnBatch: Button
     private lateinit var btnSave: Button
+    private lateinit var btnShare: Button
     private lateinit var btnClear: Button
     private lateinit var btnTrim: Button
     private lateinit var btnBrush: Button
@@ -42,17 +47,22 @@ class MainActivity : AppCompatActivity() {
     private var remover: BackgroundRemover? = null
     private var resultBitmap: Bitmap? = null
 
-    /** Foto original (con su fondo): el pincel la usa para saber qué color tenía el fondo. */
+    /** Foto original (con su fondo): los pinceles la usan para saber qué color tenía el fondo. */
     private var originalBitmap: Bitmap? = null
 
-    /** Versión anterior (un solo nivel) para el botón Deshacer. */
-    private var previousBitmap: Bitmap? = null
+    /** Versiones anteriores para el botón Deshacer (las más antiguas se descartan). */
+    private val history = ArrayDeque<Bitmap>()
     private var brushMode = MODE_NONE
     private var busy = false
 
     private val pickMedia =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) processImage(uri)
+        }
+
+    private val pickMultiple =
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_BATCH)) { uris ->
+            if (uris.isNotEmpty()) processBatch(uris)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,7 +73,9 @@ class MainActivity : AppCompatActivity() {
         progress = findViewById(R.id.progress)
         statusText = findViewById(R.id.statusText)
         btnPick = findViewById(R.id.btnPick)
+        btnBatch = findViewById(R.id.btnBatch)
         btnSave = findViewById(R.id.btnSave)
+        btnShare = findViewById(R.id.btnShare)
         btnClear = findViewById(R.id.btnClear)
         btnTrim = findViewById(R.id.btnTrim)
         btnBrush = findViewById(R.id.btnBrush)
@@ -77,7 +89,11 @@ class MainActivity : AppCompatActivity() {
         btnPick.setOnClickListener {
             pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
+        btnBatch.setOnClickListener {
+            pickMultiple.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
         btnSave.setOnClickListener { saveResult() }
+        btnShare.setOnClickListener { shareResult() }
         btnClear.setOnClickListener { clearImage() }
         btnTrim.setOnClickListener { trimEdge() }
         btnUndo.setOnClickListener { undo() }
@@ -122,7 +138,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 val result = withContext(Dispatchers.Default) { edit(r, current) }
                 if (result !== current) {
-                    previousBitmap = current
+                    history.addLast(current)
+                    while (history.size > MAX_UNDO) history.removeFirst()
                     resultBitmap = result
                     imagePreview.setImageBitmap(result)
                     setBusy(false, getString(doneMessage))
@@ -171,10 +188,10 @@ class MainActivity : AppCompatActivity() {
         setBusy(false, getString(message))
     }
 
+    /** Vuelve un paso atrás (hasta [MAX_UNDO] pasos). */
     private fun undo() {
-        val prev = previousBitmap ?: return
+        val prev = history.removeLastOrNull() ?: return
         resultBitmap = prev
-        previousBitmap = null
         imagePreview.setImageBitmap(prev)
         setBusy(false, getString(R.string.status_undone))
     }
@@ -183,7 +200,7 @@ class MainActivity : AppCompatActivity() {
     private fun clearImage() {
         resultBitmap = null
         originalBitmap = null
-        previousBitmap = null
+        history.clear()
         brushMode = MODE_NONE
         imagePreview.setImageDrawable(null)
         setBusy(false, getString(R.string.status_idle))
@@ -201,12 +218,58 @@ class MainActivity : AppCompatActivity() {
                 }
                 originalBitmap = original
                 resultBitmap = result
-                previousBitmap = null
+                history.clear()
                 imagePreview.setImageBitmap(result)
                 setBusy(false, getString(R.string.status_done))
             } catch (e: Throwable) {
                 setBusy(false, getString(R.string.status_error, e.message ?: e.javaClass.simpleName))
             }
+        }
+    }
+
+    /**
+     * Varias fotos: cada una se procesa y se guarda sola como PNG recortado.
+     * Al terminar se muestra la última para poder retocarla.
+     */
+    private fun processBatch(uris: List<Uri>) {
+        if (uris.size == 1) {
+            processImage(uris[0])
+            return
+        }
+        setBusy(true, getString(R.string.status_batch_progress, 1, uris.size))
+        lifecycleScope.launch {
+            var saved = 0
+            var failed = 0
+            var lastOriginal: Bitmap? = null
+            var lastResult: Bitmap? = null
+            for ((i, uri) in uris.withIndex()) {
+                statusText.text = getString(R.string.status_batch_progress, i + 1, uris.size)
+                try {
+                    val (original, result) = withContext(Dispatchers.Default) {
+                        val bitmap = loadBitmap(uri)
+                        val r = remover ?: BackgroundRemover(applicationContext).also { remover = it }
+                        bitmap to r.removeBackground(bitmap)
+                    }
+                    val ok = withContext(Dispatchers.IO) { savePng(ImageUtils.cropToContent(result)) }
+                    if (ok) saved++ else failed++
+                    lastOriginal = original
+                    lastResult = result
+                } catch (e: Throwable) {
+                    failed++
+                }
+            }
+            if (lastResult != null) {
+                originalBitmap = lastOriginal
+                resultBitmap = lastResult
+                history.clear()
+                imagePreview.setImageBitmap(lastResult)
+            }
+            val message = if (failed == 0) {
+                getString(R.string.status_batch_done, saved)
+            } else {
+                getString(R.string.status_batch_done_errors, saved, failed)
+            }
+            setBusy(false, message)
         }
     }
 
@@ -232,9 +295,37 @@ class MainActivity : AppCompatActivity() {
         val bmp = resultBitmap ?: return
         setBusy(true, getString(R.string.status_saving))
         lifecycleScope.launch {
-            val ok = withContext(Dispatchers.IO) { savePng(bmp) }
+            val ok = withContext(Dispatchers.IO) { savePng(ImageUtils.cropToContent(bmp)) }
             setBusy(false, getString(if (ok) R.string.status_saved else R.string.status_save_error))
             if (ok) Toast.makeText(this@MainActivity, R.string.status_saved, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Comparte el PNG (recortado) con otra app, por ejemplo WhatsApp. */
+    private fun shareResult() {
+        val bmp = resultBitmap ?: return
+        setBusy(true, getString(R.string.status_sharing))
+        lifecycleScope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) {
+                    val dir = File(cacheDir, "shared").apply { mkdirs() }
+                    dir.listFiles()?.forEach { it.delete() }
+                    val file = File(dir, "sin_fondo_${System.currentTimeMillis()}.png")
+                    file.outputStream().use { out ->
+                        ImageUtils.cropToContent(bmp).compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
+                }
+                setBusy(false, getString(R.string.status_done))
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, getString(R.string.btn_share)))
+            } catch (e: Throwable) {
+                setBusy(false, getString(R.string.status_share_error))
+            }
         }
     }
 
@@ -268,12 +359,19 @@ class MainActivity : AppCompatActivity() {
         if (!hasImage) brushMode = MODE_NONE
         progress.visibility = if (isBusy) View.VISIBLE else View.GONE
         btnPick.isEnabled = !isBusy
+        btnBatch.isEnabled = !isBusy
         btnSave.isEnabled = !isBusy && hasImage
+        btnShare.isEnabled = !isBusy && hasImage
         btnClear.isEnabled = !isBusy && hasImage
         btnTrim.isEnabled = !isBusy && hasImage
         btnBrush.isEnabled = !isBusy && hasImage
-        btnUndo.isEnabled = !isBusy && previousBitmap != null
         btnRestore.isEnabled = !isBusy && hasImage
+        btnUndo.isEnabled = !isBusy && history.isNotEmpty()
+        btnUndo.text = if (history.isEmpty()) {
+            getString(R.string.btn_undo)
+        } else {
+            getString(R.string.btn_undo_count, history.size)
+        }
         btnBrush.setText(if (brushMode == MODE_ERASE) R.string.btn_brush_on else R.string.btn_brush)
         btnRestore.setText(if (brushMode == MODE_RESTORE) R.string.btn_restore_on else R.string.btn_restore)
         imagePreview.brushColor = if (brushMode == MODE_RESTORE) 0x6630D158 else 0x66FF3B30
@@ -305,6 +403,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val MAX_SIDE = 2048
+        private const val MAX_UNDO = 6
+        private const val MAX_BATCH = 30
         private const val BRUSH_MIN_DP = 6f
         private const val MODE_NONE = 0
         private const val MODE_ERASE = 1

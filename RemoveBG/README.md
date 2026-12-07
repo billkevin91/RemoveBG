@@ -40,6 +40,7 @@ RemoveBG/
 - **Línea o halo blanco en el borde:** pulsa el botón **Quitar borde** (cada pulsación recorta 1-3 px más). Para cambiar el
   recorte automático inicial: en `BackgroundRemover.kt` (sección "Ajustes del borde") sube `ERODE_FRACTION`
   (por ejemplo a 0.002) para recortar más el contorno. Si se come detalles finos como el cabello, bájalo.
+- **Modelo:** el flujo de GitHub descarga IS-Net y lo comprime a fp16 (`tools/shrink_model.py`, ~91 MB, misma calidad).
 - **Se ve lento o falta memoria:** IS-Net trabaja a 1024 px y pide más que el U²-Net anterior. Baja `MAX_SIDE` en `MainActivity.kt`
   (por ejemplo a 1536) o sube `setIntraOpNumThreads(4)` en `BackgroundRemover.kt`.
 - **Versiones de Gradle/AGP:** si Android Studio sugiere actualizar, acepta; el código no cambia.

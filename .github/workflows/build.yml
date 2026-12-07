@@ -22,6 +22,13 @@ jobs:
             https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
           test "$(stat -c%s RemoveBG/app/src/main/assets/isnet-general-use.onnx)" -gt 100000000
 
+      - name: Achicar el modelo (pesos en fp16, mitad de tamaño y misma calidad)
+        run: |
+          pip install --quiet onnx numpy
+          python tools/shrink_model.py RemoveBG/app/src/main/assets/isnet-general-use.onnx /tmp/isnet-small.onnx
+          mv /tmp/isnet-small.onnx RemoveBG/app/src/main/assets/isnet-general-use.onnx
+          test "$(stat -c%s RemoveBG/app/src/main/assets/isnet-general-use.onnx)" -gt 50000000
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
