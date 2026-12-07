@@ -459,6 +459,13 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         // mezcla de sujeto y fondo: t = cuánto de esa mezcla es fondo (0 = sujeto, 1 = fondo).
         val removed = BooleanArray(n)
         var any = false
+        // Restos semitransparentes (hebras, halos) bajo la pincelada: se quitan siempre
+        for (i in 0 until n) {
+            if (stroke[i] && a[i] > 0f && a[i] < ERASE_FAINT_ALPHA) {
+                removed[i] = true
+                any = true
+            }
+        }
         val perp2Max = ERASE_PERP * ERASE_PERP
         val minContrast2 = ERASE_MIN_CONTRAST * ERASE_MIN_CONTRAST
         for (qi in 0 until tail) {
@@ -490,6 +497,33 @@ class BackgroundRemover(context: Context) : AutoCloseable {
             val perp2 = pr * pr + pg * pg + pb * pb - t * t * len2
             if (t >= ERASE_MIX_MIN && perp2 <= perp2Max) {
                 removed[p] = true
+                any = true
+            }
+        }
+
+        // Islas: trozos sueltos que quedan completamente dentro de la pincelada desaparecen
+        // enteros. La lista reutiliza "queue" (ya no se necesita) y cada píxel entra una sola vez.
+        val visited = BooleanArray(n)
+        var ptr = 0
+        for (s0 in 0 until n) {
+            if (visited[s0] || removed[s0] || a[s0] < 0.5f) continue
+            val start = ptr
+            var head2 = ptr
+            queue[ptr++] = s0
+            visited[s0] = true
+            var inside = true
+            while (head2 < ptr) {
+                val p = queue[head2++]
+                val x = p % rw
+                val y = p / rw
+                if (!stroke[p] || x == 0 || y == 0 || x == rw - 1 || y == rh - 1) inside = false
+                if (x > 0) { val q = p - 1; if (!visited[q] && !removed[q] && a[q] >= 0.5f) { visited[q] = true; queue[ptr++] = q } }
+                if (x < rw - 1) { val q = p + 1; if (!visited[q] && !removed[q] && a[q] >= 0.5f) { visited[q] = true; queue[ptr++] = q } }
+                if (y > 0) { val q = p - rw; if (!visited[q] && !removed[q] && a[q] >= 0.5f) { visited[q] = true; queue[ptr++] = q } }
+                if (y < rh - 1) { val q = p + rw; if (!visited[q] && !removed[q] && a[q] >= 0.5f) { visited[q] = true; queue[ptr++] = q } }
+            }
+            if (inside) {
+                for (k in start until ptr) removed[queue[k]] = true
                 any = true
             }
         }
@@ -656,6 +690,8 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         private const val ERASE_PERP = 70f
         /** Pincel inteligente: si sujeto y fondo difieren menos que esto, no se toca nada. */
         private const val ERASE_MIN_CONTRAST = 35f
+        /** Pincel inteligente: todo lo más transparente que esto bajo la pincelada se quita (hebras, halos). */
+        private const val ERASE_FAINT_ALPHA = 0.85f
         /** Alfa a partir del cual un píxel se considera "seguro" (sujeto). */
         private const val TRUST = 0.98f
     }

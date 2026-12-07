@@ -162,12 +162,21 @@ class BrushImageView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (ready) resetZoom()
+        // Se conserva el zoom: solo se recalcula cómo cabe la imagen en la nueva vista
+        if (ready) {
+            computeBase()
+            constrainAndApply()
+        }
     }
 
     private fun resetZoom() {
         userMatrix.reset()
         userScale = 1f
+        computeBase()
+        applyMatrix()
+    }
+
+    private fun computeBase() {
         val d = drawable
         baseMatrix.reset()
         if (d != null && d.intrinsicWidth > 0 && d.intrinsicHeight > 0 && width > 0 && height > 0) {
@@ -177,7 +186,6 @@ class BrushImageView @JvmOverloads constructor(
             baseMatrix.setScale(scale, scale)
             baseMatrix.postTranslate((width - dw * scale) / 2f, (height - dh * scale) / 2f)
         }
-        applyMatrix()
     }
 
     private fun applyMatrix() {
