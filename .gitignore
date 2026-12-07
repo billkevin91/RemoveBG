@@ -3,4 +3,4 @@ build/
 local.properties
 .idea/
 *.iml
-RemoveBG/app/src/main/assets/u2net.onnx
+RemoveBG/app/src/main/assets/*.onnx

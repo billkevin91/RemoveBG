@@ -16,11 +16,11 @@ jobs:
           if [ -f RemoveBG.zip ]; then unzip -q -o RemoveBG.zip; fi
           test -d RemoveBG
 
-      - name: Descargar el modelo u2net.onnx (~170 MB)
+      - name: Descargar el modelo isnet-general-use.onnx (~180 MB)
         run: |
-          curl -L --fail -o RemoveBG/app/src/main/assets/u2net.onnx \
-            https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx
-          test "$(stat -c%s RemoveBG/app/src/main/assets/u2net.onnx)" -gt 100000000
+          curl -L --fail -o RemoveBG/app/src/main/assets/isnet-general-use.onnx \
+            https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
+          test "$(stat -c%s RemoveBG/app/src/main/assets/isnet-general-use.onnx)" -gt 100000000
 
       - uses: actions/setup-java@v4
         with:

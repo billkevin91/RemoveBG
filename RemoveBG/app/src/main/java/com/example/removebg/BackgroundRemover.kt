@@ -12,8 +12,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Quita el fondo usando u2net.onnx 100% offline.
- * El modelo debe estar en app/src/main/assets/u2net.onnx
+ * Quita el fondo usando isnet-general-use.onnx (IS-Net, entrada 1024x1024) 100% offline.
+ * El modelo debe estar en app/src/main/assets/isnet-general-use.onnx
  *
  * Post-procesado del borde (evita la línea/halo blanco):
  *  1) contraste de la máscara (smoothstep)  -> borde más nítido
@@ -30,6 +30,8 @@ class BackgroundRemover(context: Context) : AutoCloseable {
     init {
         // Copiamos el modelo (~170 MB) a almacenamiento interno solo la primera vez,
         // así ONNX Runtime lo carga desde disco sin meterlo entero en la memoria de Java.
+        // Borra la copia del modelo anterior (U2-Net, ~170 MB) si quedó de una versión vieja
+        File(context.filesDir, "u2net.onnx").delete()
         val modelFile = File(context.filesDir, MODEL_NAME)
         if (!modelFile.exists() || modelFile.length() == 0L) {
             val tmp = File(context.filesDir, "$MODEL_NAME.tmp")
@@ -679,10 +681,10 @@ class BackgroundRemover(context: Context) : AutoCloseable {
     }
 
     companion object {
-        private const val MODEL_NAME = "u2net.onnx"
-        private const val SIZE = 320
+        private const val MODEL_NAME = "isnet-general-use.onnx"
+        private const val SIZE = 1024
         private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
-        private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+        private val STD = floatArrayOf(1f, 1f, 1f)
 
         // --- Ajustes del borde (puedes tocarlos) ---
         /** Contraste de la máscara: valores < LO pasan a 0, > HI pasan a 1. */
