@@ -11,11 +11,11 @@
     <string name="btn_undo">Deshacer</string>
     <string name="btn_restore">Restaurar</string>
     <string name="btn_restore_on">Restaurar ✓</string>
-    <string name="status_restore_hint">Restaurar activo: pinta sobre la parte del sujeto que se borró por error</string>
+    <string name="status_restore_hint">Restaurar activo: pinta lo que se borró por error. Dos dedos: zoom y mover</string>
     <string name="status_restoring">Restaurando…</string>
     <string name="status_restored">Parte restaurada. Pinta otra vez si falta más, o pulsa Deshacer.</string>
-    <string name="status_nothing_restore">No encontré nada para restaurar ahí. Pinta sobre la parte borrada, tocando el sujeto.</string>
-    <string name="status_brush_hint">Pincel activo: pasa el dedo sobre el borde que quieras limpiar</string>
+    <string name="status_nothing_restore">Eso ya estaba visible, no hay nada que restaurar ahí</string>
+    <string name="status_brush_hint">Pincel activo: pasa un dedo sobre el borde. Dos dedos: zoom y mover</string>
     <string name="status_erasing">Limpiando borde…</string>
     <string name="status_erased">Listo. Pasa el dedo otra vez si queda más, o pulsa Deshacer.</string>
     <string name="status_nothing">No encontré borde para quitar ahí</string>
@@ -29,4 +29,5 @@
     <string name="status_saved">Guardado en Imágenes/RemoveBG</string>
     <string name="status_save_error">No se pudo guardar la imagen</string>
     <string name="status_error">Error: %1$s</string>
+    <string name="label_brush_size">Tamaño del pincel</string>
 </resources>

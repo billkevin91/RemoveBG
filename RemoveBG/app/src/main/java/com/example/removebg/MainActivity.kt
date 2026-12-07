@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.view.View
 import android.widget.Button
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
@@ -36,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBrush: Button
     private lateinit var btnUndo: Button
     private lateinit var btnRestore: Button
+    private lateinit var seekSize: SeekBar
 
     private var remover: BackgroundRemover? = null
     private var resultBitmap: Bitmap? = null
@@ -67,6 +69,7 @@ class MainActivity : AppCompatActivity() {
         btnBrush = findViewById(R.id.btnBrush)
         btnUndo = findViewById(R.id.btnUndo)
         btnRestore = findViewById(R.id.btnRestore)
+        seekSize = findViewById(R.id.seekSize)
 
         // Fondo de cuadros para que se note la transparencia
         findViewById<View>(R.id.previewContainer).background = checkerboard()
@@ -80,6 +83,21 @@ class MainActivity : AppCompatActivity() {
         btnUndo.setOnClickListener { undo() }
         btnBrush.setOnClickListener { selectMode(MODE_ERASE) }
         btnRestore.setOnClickListener { selectMode(MODE_RESTORE) }
+        // Tamaño del pincel (radio en dp); mientras se arrastra se muestra el círculo en el centro
+        imagePreview.brushRadiusDp = BRUSH_MIN_DP + seekSize.progress
+        seekSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                imagePreview.brushRadiusDp = BRUSH_MIN_DP + progress
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                imagePreview.showSizePreview = true
+            }
+
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                imagePreview.showSizePreview = false
+            }
+        })
         imagePreview.onStroke = { xs, ys, radius ->
             if (brushMode == MODE_RESTORE) restoreStroke(xs, ys, radius) else eraseStroke(xs, ys, radius)
         }
@@ -287,6 +305,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val MAX_SIDE = 2048
+        private const val BRUSH_MIN_DP = 6f
         private const val MODE_NONE = 0
         private const val MODE_ERASE = 1
         private const val MODE_RESTORE = 2

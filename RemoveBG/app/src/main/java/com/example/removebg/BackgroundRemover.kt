@@ -512,9 +512,8 @@ class BackgroundRemover(context: Context) : AutoCloseable {
     }
 
     /**
-     * Pincel "Restaurar": devuelve, dentro de la zona pintada, lo que el modelo borró por error,
-     * tomándolo de la foto original. Solo recupera lo que NO se parece al fondo y está conectado
-     * con el sujeto, así que si pintas un poco de más no vuelve el fondo.
+     * Pincel "Restaurar": devuelve exactamente lo que pintes, tomándolo de la foto original.
+     * Con zoom y un pincel pequeño se puede recuperar con precisión lo que el modelo borró.
      */
     fun restoreRegion(
         source: Bitmap,
@@ -526,9 +525,6 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         val w = source.width
         val h = source.height
         if (xs.isEmpty() || original.width != w || original.height != h) return source
-        val depth = (max(w, h) * ERASE_DEPTH_FRACTION).roundToInt().coerceIn(12, 150)
-        // El color del fondo se mide fuera de la pincelada, así que la ventana debe ser más grande que ella
-        val window = (radius * 1.5f).toInt() + depth
 
         var minX = xs[0]
         var maxX = xs[0]
@@ -538,7 +534,7 @@ class BackgroundRemover(context: Context) : AutoCloseable {
             minX = min(minX, xs[i]); maxX = max(maxX, xs[i])
             minY = min(minY, ys[i]); maxY = max(maxY, ys[i])
         }
-        val margin = (radius + window + 2).toInt()
+        val margin = (radius + 3).toInt()
         val x0 = max(0, minX.toInt() - margin)
         val y0 = max(0, minY.toInt() - margin)
         val x1 = min(w, maxX.toInt() + margin + 1)
@@ -557,77 +553,33 @@ class BackgroundRemover(context: Context) : AutoCloseable {
 
         val stroke = rasterizeStroke(rw, rh, x0, y0, xs, ys, radius)
 
-        // Color local del fondo: píxeles transparentes FUERA de la pincelada (colores originales)
-        val tb = FloatArray(n)
-        for (i in 0 until n) if (a[i] < 0.5f && !stroke[i]) tb[i] = 1f
-        val tmp = FloatArray(n)
-        val bgW = FloatArray(n)
-        boxSum(tb, bgW, tmp, rw, rh, window)
-        val v = FloatArray(n)
-        val bgRef = Array(3) { FloatArray(n) }
-        for ((k, shift) in intArrayOf(16, 8, 0).withIndex()) {
-            for (i in 0 until n) {
-                v[i] = if (tb[i] > 0f) ((op[i] shr shift) and 0xFF).toFloat() else 0f
-            }
-            boxSum(v, bgRef[k], tmp, rw, rh, window)
-        }
-
-        // Candidatos: transparentes dentro de la pincelada que no se parecen al fondo
-        val cand = BooleanArray(n)
-        val diff2 = RESTORE_DIFF * RESTORE_DIFF
-        for (i in 0 until n) {
-            if (!stroke[i] || a[i] >= 0.5f) continue
-            if (bgW[i] > 0.5f) {
-                val dr = ((op[i] shr 16) and 0xFF) - bgRef[0][i] / bgW[i]
-                val dg = ((op[i] shr 8) and 0xFF) - bgRef[1][i] / bgW[i]
-                val db = (op[i] and 0xFF) - bgRef[2][i] / bgW[i]
-                cand[i] = dr * dr + dg * dg + db * db > diff2
-            } else {
-                cand[i] = true // sin referencia de fondo: se restaura todo lo pintado
+        // Pincelada + 1 px alrededor (para el borde suave)
+        val near = BooleanArray(n)
+        var any = false
+        for (y in 0 until rh) {
+            for (x in 0 until rw) {
+                if (!stroke[y * rw + x]) continue
+                if (a[y * rw + x] < 0.999f) any = true
+                for (yy in max(0, y - 1)..min(rh - 1, y + 1)) {
+                    for (xx in max(0, x - 1)..min(rw - 1, x + 1)) near[yy * rw + xx] = true
+                }
             }
         }
-
-        // Crecer desde el sujeto (píxeles opacos) hacia los candidatos conectados
-        val restored = BooleanArray(n)
-        val queue = IntArray(n)
-        var head = 0
-        var tail = 0
-        for (i in 0 until n) {
-            if (!cand[i]) continue
-            val x = i % rw
-            val y = i / rw
-            val nextToSubject =
-                (x > 0 && a[i - 1] >= 0.5f) || (x < rw - 1 && a[i + 1] >= 0.5f) ||
-                    (y > 0 && a[i - rw] >= 0.5f) || (y < rh - 1 && a[i + rw] >= 0.5f)
-            if (nextToSubject) {
-                restored[i] = true
-                queue[tail++] = i
-            }
-        }
-        while (head < tail) {
-            val p = queue[head++]
-            val x = p % rw
-            val y = p / rw
-            if (x > 0 && cand[p - 1] && !restored[p - 1]) { restored[p - 1] = true; queue[tail++] = p - 1 }
-            if (x < rw - 1 && cand[p + 1] && !restored[p + 1]) { restored[p + 1] = true; queue[tail++] = p + 1 }
-            if (y > 0 && cand[p - rw] && !restored[p - rw]) { restored[p - rw] = true; queue[tail++] = p - rw }
-            if (y < rh - 1 && cand[p + rw] && !restored[p + rw]) { restored[p + rw] = true; queue[tail++] = p + rw }
-        }
-        if (tail == 0) return source
+        if (!any) return source
 
         for (i in 0 until n) {
-            if (restored[i]) {
+            if (stroke[i]) {
                 a[i] = 1f
                 px[i] = op[i]
-            } else if (stroke[i] && a[i] < 0.5f) {
-                px[i] = op[i] // color original para el suavizado del borde
+            } else if (near[i] && a[i] < 0.5f) {
+                px[i] = op[i] // color original para el borde suave
             }
         }
-        // Bordes suaves solo dentro de la pincelada
+        // Borde suave: solo puede subir el alfa de los píxeles pegados a la pincelada
+        val tmp = FloatArray(n)
         val af = a.copyOf()
         feather(af, tmp, rw, rh)
-        for (i in 0 until n) if (stroke[i]) a[i] = af[i]
-        defringe(px, a, rw, rh)
+        for (i in 0 until n) if (near[i] && af[i] > a[i]) a[i] = af[i]
 
         for (i in 0 until n) {
             val al = (a[i] * 255f + 0.5f).toInt().coerceIn(0, 255)
@@ -704,8 +656,6 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         private const val ERASE_PERP = 70f
         /** Pincel inteligente: si sujeto y fondo difieren menos que esto, no se toca nada. */
         private const val ERASE_MIN_CONTRAST = 35f
-        /** Pincel Restaurar: cuánto debe diferir un color del fondo para considerarse parte del sujeto (0-441). */
-        private const val RESTORE_DIFF = 40f
         /** Alfa a partir del cual un píxel se considera "seguro" (sujeto). */
         private const val TRUST = 0.98f
     }
