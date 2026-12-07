@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTrim: Button
     private lateinit var btnBrush: Button
     private lateinit var btnUndo: Button
+    private lateinit var btnRestore: Button
 
     private var remover: BackgroundRemover? = null
     private var resultBitmap: Bitmap? = null
@@ -44,7 +45,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Versión anterior (un solo nivel) para el botón Deshacer. */
     private var previousBitmap: Bitmap? = null
-    private var brushOn = false
+    private var brushMode = MODE_NONE
     private var busy = false
 
     private val pickMedia =
@@ -65,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         btnTrim = findViewById(R.id.btnTrim)
         btnBrush = findViewById(R.id.btnBrush)
         btnUndo = findViewById(R.id.btnUndo)
+        btnRestore = findViewById(R.id.btnRestore)
 
         // Fondo de cuadros para que se note la transparencia
         findViewById<View>(R.id.previewContainer).background = checkerboard()
@@ -76,14 +78,11 @@ class MainActivity : AppCompatActivity() {
         btnClear.setOnClickListener { clearImage() }
         btnTrim.setOnClickListener { trimEdge() }
         btnUndo.setOnClickListener { undo() }
-        btnBrush.setOnClickListener {
-            brushOn = !brushOn
-            setBusy(
-                false,
-                getString(if (brushOn) R.string.status_brush_hint else R.string.status_done)
-            )
+        btnBrush.setOnClickListener { selectMode(MODE_ERASE) }
+        btnRestore.setOnClickListener { selectMode(MODE_RESTORE) }
+        imagePreview.onStroke = { xs, ys, radius ->
+            if (brushMode == MODE_RESTORE) restoreStroke(xs, ys, radius) else eraseStroke(xs, ys, radius)
         }
-        imagePreview.onStroke = { xs, ys, radius -> eraseStroke(xs, ys, radius) }
 
         setBusy(false, getString(R.string.status_idle))
     }
@@ -134,6 +133,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Pincel "Restaurar": devuelve lo que se borró por error, desde la foto original. */
+    private fun restoreStroke(xs: FloatArray, ys: FloatArray, radius: Float) {
+        if (busy) return
+        val original = originalBitmap ?: return
+        applyEdit(R.string.status_restoring, R.string.status_restored, R.string.status_nothing_restore) { r, b ->
+            r.restoreRegion(b, original, xs, ys, radius)
+        }
+    }
+
+    /** Activa o desactiva un pincel; al pulsar el que ya está activo, se apaga. */
+    private fun selectMode(mode: Int) {
+        brushMode = if (brushMode == mode) MODE_NONE else mode
+        val message = when (brushMode) {
+            MODE_ERASE -> R.string.status_brush_hint
+            MODE_RESTORE -> R.string.status_restore_hint
+            else -> R.string.status_done
+        }
+        setBusy(false, getString(message))
+    }
+
     private fun undo() {
         val prev = previousBitmap ?: return
         resultBitmap = prev
@@ -147,7 +166,7 @@ class MainActivity : AppCompatActivity() {
         resultBitmap = null
         originalBitmap = null
         previousBitmap = null
-        brushOn = false
+        brushMode = MODE_NONE
         imagePreview.setImageDrawable(null)
         setBusy(false, getString(R.string.status_idle))
     }
@@ -228,7 +247,7 @@ class MainActivity : AppCompatActivity() {
     private fun setBusy(isBusy: Boolean, message: String) {
         busy = isBusy
         val hasImage = resultBitmap != null
-        if (!hasImage) brushOn = false
+        if (!hasImage) brushMode = MODE_NONE
         progress.visibility = if (isBusy) View.VISIBLE else View.GONE
         btnPick.isEnabled = !isBusy
         btnSave.isEnabled = !isBusy && hasImage
@@ -236,8 +255,11 @@ class MainActivity : AppCompatActivity() {
         btnTrim.isEnabled = !isBusy && hasImage
         btnBrush.isEnabled = !isBusy && hasImage
         btnUndo.isEnabled = !isBusy && previousBitmap != null
-        btnBrush.setText(if (brushOn) R.string.btn_brush_on else R.string.btn_brush)
-        imagePreview.brushEnabled = brushOn && !isBusy && hasImage
+        btnRestore.isEnabled = !isBusy && hasImage
+        btnBrush.setText(if (brushMode == MODE_ERASE) R.string.btn_brush_on else R.string.btn_brush)
+        btnRestore.setText(if (brushMode == MODE_RESTORE) R.string.btn_restore_on else R.string.btn_restore)
+        imagePreview.brushColor = if (brushMode == MODE_RESTORE) 0x6630D158 else 0x66FF3B30
+        imagePreview.brushEnabled = brushMode != MODE_NONE && !isBusy && hasImage
         statusText.text = message
     }
 
@@ -265,5 +287,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val MAX_SIDE = 2048
+        private const val MODE_NONE = 0
+        private const val MODE_ERASE = 1
+        private const val MODE_RESTORE = 2
     }
 }

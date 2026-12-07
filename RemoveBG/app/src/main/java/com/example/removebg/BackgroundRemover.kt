@@ -509,6 +509,171 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         return result
     }
 
+    /**
+     * Pincel "Restaurar": devuelve, dentro de la zona pintada, lo que el modelo borró por error,
+     * tomándolo de la foto original. Solo recupera lo que NO se parece al fondo y está conectado
+     * con el sujeto, así que si pintas un poco de más no vuelve el fondo.
+     */
+    fun restoreRegion(
+        source: Bitmap,
+        original: Bitmap,
+        xs: FloatArray,
+        ys: FloatArray,
+        radius: Float
+    ): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (xs.isEmpty() || original.width != w || original.height != h) return source
+        val depth = (max(w, h) * ERASE_DEPTH_FRACTION).roundToInt().coerceIn(12, 150)
+        // El color del fondo se mide fuera de la pincelada, así que la ventana debe ser más grande que ella
+        val window = (radius * 1.5f).toInt() + depth
+
+        var minX = xs[0]
+        var maxX = xs[0]
+        var minY = ys[0]
+        var maxY = ys[0]
+        for (i in xs.indices) {
+            minX = min(minX, xs[i]); maxX = max(maxX, xs[i])
+            minY = min(minY, ys[i]); maxY = max(maxY, ys[i])
+        }
+        val margin = (radius + window + 2).toInt()
+        val x0 = max(0, minX.toInt() - margin)
+        val y0 = max(0, minY.toInt() - margin)
+        val x1 = min(w, maxX.toInt() + margin + 1)
+        val y1 = min(h, maxY.toInt() + margin + 1)
+        val rw = x1 - x0
+        val rh = y1 - y0
+        if (rw <= 0 || rh <= 0) return source
+        val n = rw * rh
+
+        val px = IntArray(n)
+        source.getPixels(px, 0, rw, x0, y0, rw, rh)
+        val op = IntArray(n)
+        original.getPixels(op, 0, rw, x0, y0, rw, rh)
+        val a = FloatArray(n)
+        for (i in 0 until n) a[i] = (px[i] ushr 24) / 255f
+
+        val stroke = rasterizeStroke(rw, rh, x0, y0, xs, ys, radius)
+
+        // Color local del fondo: píxeles transparentes FUERA de la pincelada (colores originales)
+        val tb = FloatArray(n)
+        for (i in 0 until n) if (a[i] < 0.5f && !stroke[i]) tb[i] = 1f
+        val tmp = FloatArray(n)
+        val bgW = FloatArray(n)
+        boxSum(tb, bgW, tmp, rw, rh, window)
+        val v = FloatArray(n)
+        val bgRef = Array(3) { FloatArray(n) }
+        for ((k, shift) in intArrayOf(16, 8, 0).withIndex()) {
+            for (i in 0 until n) {
+                v[i] = if (tb[i] > 0f) ((op[i] shr shift) and 0xFF).toFloat() else 0f
+            }
+            boxSum(v, bgRef[k], tmp, rw, rh, window)
+        }
+
+        // Candidatos: transparentes dentro de la pincelada que no se parecen al fondo
+        val cand = BooleanArray(n)
+        val diff2 = RESTORE_DIFF * RESTORE_DIFF
+        for (i in 0 until n) {
+            if (!stroke[i] || a[i] >= 0.5f) continue
+            if (bgW[i] > 0.5f) {
+                val dr = ((op[i] shr 16) and 0xFF) - bgRef[0][i] / bgW[i]
+                val dg = ((op[i] shr 8) and 0xFF) - bgRef[1][i] / bgW[i]
+                val db = (op[i] and 0xFF) - bgRef[2][i] / bgW[i]
+                cand[i] = dr * dr + dg * dg + db * db > diff2
+            } else {
+                cand[i] = true // sin referencia de fondo: se restaura todo lo pintado
+            }
+        }
+
+        // Crecer desde el sujeto (píxeles opacos) hacia los candidatos conectados
+        val restored = BooleanArray(n)
+        val queue = IntArray(n)
+        var head = 0
+        var tail = 0
+        for (i in 0 until n) {
+            if (!cand[i]) continue
+            val x = i % rw
+            val y = i / rw
+            val nextToSubject =
+                (x > 0 && a[i - 1] >= 0.5f) || (x < rw - 1 && a[i + 1] >= 0.5f) ||
+                    (y > 0 && a[i - rw] >= 0.5f) || (y < rh - 1 && a[i + rw] >= 0.5f)
+            if (nextToSubject) {
+                restored[i] = true
+                queue[tail++] = i
+            }
+        }
+        while (head < tail) {
+            val p = queue[head++]
+            val x = p % rw
+            val y = p / rw
+            if (x > 0 && cand[p - 1] && !restored[p - 1]) { restored[p - 1] = true; queue[tail++] = p - 1 }
+            if (x < rw - 1 && cand[p + 1] && !restored[p + 1]) { restored[p + 1] = true; queue[tail++] = p + 1 }
+            if (y > 0 && cand[p - rw] && !restored[p - rw]) { restored[p - rw] = true; queue[tail++] = p - rw }
+            if (y < rh - 1 && cand[p + rw] && !restored[p + rw]) { restored[p + rw] = true; queue[tail++] = p + rw }
+        }
+        if (tail == 0) return source
+
+        for (i in 0 until n) {
+            if (restored[i]) {
+                a[i] = 1f
+                px[i] = op[i]
+            } else if (stroke[i] && a[i] < 0.5f) {
+                px[i] = op[i] // color original para el suavizado del borde
+            }
+        }
+        // Bordes suaves solo dentro de la pincelada
+        val af = a.copyOf()
+        feather(af, tmp, rw, rh)
+        for (i in 0 until n) if (stroke[i]) a[i] = af[i]
+        defringe(px, a, rw, rh)
+
+        for (i in 0 until n) {
+            val al = (a[i] * 255f + 0.5f).toInt().coerceIn(0, 255)
+            px[i] = (px[i] and 0x00FFFFFF) or (al shl 24)
+        }
+        val result = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
+        result.setPixels(px, 0, rw, x0, y0, rw, rh)
+        return result
+    }
+
+    /** Máscara de la pincelada (círculos a lo largo del trazo) dentro de una zona rw x rh en (x0, y0). */
+    private fun rasterizeStroke(
+        rw: Int, rh: Int, x0: Int, y0: Int,
+        xs: FloatArray, ys: FloatArray, radius: Float
+    ): BooleanArray {
+        val stroke = BooleanArray(rw * rh)
+        val r2 = radius * radius
+        fun stamp(cx: Float, cy: Float) {
+            val lx = cx - x0
+            val ly = cy - y0
+            val ya = max(0, (ly - radius).toInt())
+            val yb = min(rh - 1, (ly + radius).toInt() + 1)
+            val xa = max(0, (lx - radius).toInt())
+            val xb = min(rw - 1, (lx + radius).toInt() + 1)
+            for (yy in ya..yb) {
+                val dy = yy - ly
+                for (xx in xa..xb) {
+                    val dx = xx - lx
+                    if (dx * dx + dy * dy <= r2) stroke[yy * rw + xx] = true
+                }
+            }
+        }
+        val step = max(1f, radius / 3f)
+        for (i in xs.indices) {
+            stamp(xs[i], ys[i])
+            if (i > 0) {
+                val dx = xs[i] - xs[i - 1]
+                val dy = ys[i] - ys[i - 1]
+                val k = (kotlin.math.sqrt(dx * dx + dy * dy) / step).toInt()
+                for (j in 1 until k) {
+                    val t = j.toFloat() / k
+                    stamp(xs[i - 1] + dx * t, ys[i - 1] + dy * t)
+                }
+            }
+        }
+        return stroke
+    }
+
     override fun close() {
         session.close()
     }
@@ -537,6 +702,8 @@ class BackgroundRemover(context: Context) : AutoCloseable {
         private const val ERASE_PERP = 70f
         /** Pincel inteligente: si sujeto y fondo difieren menos que esto, no se toca nada. */
         private const val ERASE_MIN_CONTRAST = 35f
+        /** Pincel Restaurar: cuánto debe diferir un color del fondo para considerarse parte del sujeto (0-441). */
+        private const val RESTORE_DIFF = 40f
         /** Alfa a partir del cual un píxel se considera "seguro" (sujeto). */
         private const val TRUST = 0.98f
     }

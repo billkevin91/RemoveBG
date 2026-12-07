@@ -27,6 +27,13 @@ class BrushImageView @JvmOverloads constructor(
     /** (xs, ys, radio) en píxeles del bitmap mostrado. */
     var onStroke: ((FloatArray, FloatArray, Float) -> Unit)? = null
 
+    /** Color del trazo: rojo al borrar, verde al restaurar. */
+    var brushColor: Int = 0x66FF3B30
+        set(value) {
+            field = value
+            paint.color = value
+        }
+
     private val brushRadiusPx = 26f * resources.displayMetrics.density
     private val path = Path()
     private val px = ArrayList<Float>()

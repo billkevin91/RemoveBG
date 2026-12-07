@@ -9,6 +9,12 @@
     <string name="btn_brush">Pincel</string>
     <string name="btn_brush_on">Pincel ✓</string>
     <string name="btn_undo">Deshacer</string>
+    <string name="btn_restore">Restaurar</string>
+    <string name="btn_restore_on">Restaurar ✓</string>
+    <string name="status_restore_hint">Restaurar activo: pinta sobre la parte del sujeto que se borró por error</string>
+    <string name="status_restoring">Restaurando…</string>
+    <string name="status_restored">Parte restaurada. Pinta otra vez si falta más, o pulsa Deshacer.</string>
+    <string name="status_nothing_restore">No encontré nada para restaurar ahí. Pinta sobre la parte borrada, tocando el sujeto.</string>
     <string name="status_brush_hint">Pincel activo: pasa el dedo sobre el borde que quieras limpiar</string>
     <string name="status_erasing">Limpiando borde…</string>
     <string name="status_erased">Listo. Pasa el dedo otra vez si queda más, o pulsa Deshacer.</string>
